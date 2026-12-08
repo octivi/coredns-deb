@@ -189,6 +189,7 @@ main() {
     [[ -d /run/systemd/system ]] || fail 'The -s option requires a running systemd manager.'
   fi
 
+  configure_package_versions
   local package version previous_version previous_package
   package="$(realpath -- "$1")"
   version="$(dpkg-deb --field "${package}" Version)"

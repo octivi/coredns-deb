@@ -37,6 +37,8 @@ IFS=$'\n\t'
 source "${__my_dir}/package-versions.bash"
 
 main() {
+  configure_package_versions
+
   local event="${GITHUB_EVENT_NAME:?}"
   local requested_tag="${REQUESTED_TAG:-}"
   local revision="${REVISION:-1}"

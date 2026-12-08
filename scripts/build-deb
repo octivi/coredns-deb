@@ -38,7 +38,6 @@ source "${__my_dir}/package-versions.bash"
 
 readonly upstream_repo='https://github.com/coredns/coredns'
 readonly packaging_dir="${__my_dir}/../packaging"
-readonly maintainer='Marcin Engelmann <mengelmann@octivi.com>'
 
 tag=''
 arch="$(dpkg --print-architecture)"
@@ -55,7 +54,12 @@ Options:
   -a <architecture>  amd64 or arm64 (default: dpkg host architecture).
   -r <revision>      Positive packaging revision (default: 1).
   -o <directory>     Output directory (default: dist/).
-  -h         Show this help.
+  -h, --help         Show this help.
+
+Required environment variables:
+  DEBFULLNAME        Maintainer full name.
+  DEBEMAIL           Maintainer email address.
+  DEB_PACKAGE_SUFFIX  Text between -0 and the packaging revision.
 EOF
 }
 
@@ -67,6 +71,11 @@ die() {
 }
 
 parse_args() {
+  if [[ "${1:-}" == --help ]]; then
+    usage
+    exit 0
+  fi
+
   local opt
   while getopts ':t:a:r:o:h' opt; do
     case "${opt}" in
@@ -126,7 +135,7 @@ EOF
 }
 
 prepare_package() {
-  local tag="$1" package_version="$2" arch="$3"
+  local tag="$1" package_version="$2" arch="$3" maintainer="$4"
   local installed_size changelog_date
 
   mkdir -p pkg/{DEBIAN,etc/coredns,usr/lib/systemd/system}
@@ -188,6 +197,11 @@ build_package() {
 
 main() {
   parse_args "$@"
+  configure_package_versions
+
+  [[ -n "${DEBFULLNAME:-}" ]] || die 2 'Set DEBFULLNAME to the maintainer name.'
+  [[ -n "${DEBEMAIL:-}" ]] || die 2 'Set DEBEMAIL to the maintainer email address.'
+  local maintainer="${DEBFULLNAME} <${DEBEMAIL}>"
 
   local package_version="${tag#v}${packaging_suffix}${revision}"
   local file_name="coredns_${package_version}_${arch}.deb"
@@ -202,7 +216,7 @@ main() {
   cd -- "${build_dir}"
 
   prepare_executable "${tag}" "${arch}"
-  prepare_package "${tag}" "${package_version}" "${arch}"
+  prepare_package "${tag}" "${package_version}" "${arch}" "${maintainer}"
   build_package "${file_name}" "${output_dir}"
 }
 

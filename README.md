@@ -59,9 +59,17 @@ Use Debian 13 or Ubuntu 26.04 with Bash, `ca-certificates`, `curl`, `dpkg`, `fil
 `python3`, and the standard GNU tools. Run the build as an ordinary user.
 
 ```sh
+export DEBFULLNAME='Jane Example'
+export DEBEMAIL=jane@example.org
+export DEB_PACKAGE_SUFFIX=octivi
 ./scripts/build-deb -t v1.15.0 -a amd64
 ./scripts/build-deb -t v1.15.0 -a arm64
 ```
+
+`DEBFULLNAME` and `DEBEMAIL` set the maintainer in the package metadata and changelog.
+`DEB_PACKAGE_SUFFIX` sets the text between `-0` and the packaging revision in
+the version, for example `1.15.0-0octivi1`. GitHub Actions supplies all three values.
+[Packaging workflow](.github/workflows/packages.yml)
 
 The script checks the upstream archive's published SHA-256 and confirms the
 ELF architecture before packaging. It then verifies that the executable in the

@@ -21,6 +21,11 @@ on:
         type: string
         default: '1'
 
+env:
+  DEBFULLNAME: 'Marcin Engelmann'
+  DEBEMAIL: mengelmann@octivi.com
+  DEB_PACKAGE_SUFFIX: octivi
+
 permissions:
   contents: read
 
@@ -85,7 +90,7 @@ jobs:
           PACKAGE: ${{ steps.package.outputs.path }}
         shell: bash
         run: |
-          docker run --rm --volume "$GITHUB_WORKSPACE:/project:ro" debian:13-slim \
+          docker run --rm --env DEB_PACKAGE_SUFFIX --volume "$GITHUB_WORKSPACE:/project:ro" debian:13-slim \
             bash -euc '
               apt-get update -q
               apt-get install -y --no-install-recommends adduser bind9-dnsutils init-system-helpers
@@ -99,7 +104,7 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -y --no-install-recommends adduser bind9-dnsutils init-system-helpers
-          sudo scripts/test-deb -s "$PACKAGE"
+          sudo DEB_PACKAGE_SUFFIX="$DEB_PACKAGE_SUFFIX" scripts/test-deb -s "$PACKAGE"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:

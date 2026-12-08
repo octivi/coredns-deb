@@ -60,7 +60,8 @@ remove_draft() {
 
 remove_interrupted_drafts() {
   local drafts id tag status=0
-  drafts=$(repository_releases | jq -r --arg pattern "${package_tag_pattern}" \
+  # Include workflow drafts left by runs with an older suffix.
+  drafts=$(repository_releases | jq -r --arg pattern "${managed_tag_pattern}" \
     --arg marker "$draft_marker_prefix" --arg notes "$notes_prefix" '
     .[]
     | select(.draft == true and .prerelease == false and (.tag_name | test($pattern; "s")))
@@ -168,6 +169,7 @@ main() {
     exit 2
   fi
   : "${GH_REPO:?}" "${GITHUB_SHA:?}"
+  configure_package_versions
 
   local releases release status=0
   releases=$(jq -c '.[]' <<< "${RELEASES:?}")
