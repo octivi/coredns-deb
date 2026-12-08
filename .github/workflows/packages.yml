@@ -5,12 +5,13 @@
 #
 # This file is part of the configuration created by Octivi's DevOps team.
 # Details at https://octivi.com/devops
+
 name: CoreDNS packages
 
 on:
   pull_request:
   schedule:
-    - cron: '17 * * * *'
+    - cron: "17 * * * *"
   workflow_dispatch:
     inputs:
       upstream_tag:
@@ -19,10 +20,10 @@ on:
       revision:
         description: Packaging revision for the specified tag
         type: string
-        default: '1'
+        default: "1"
 
 env:
-  DEBFULLNAME: 'Marcin Engelmann'
+  DEBFULLNAME: "Marcin Engelmann"
   DEBEMAIL: mengelmann@octivi.com
   DEB_PACKAGE_SUFFIX: octivi
 
@@ -39,7 +40,7 @@ jobs:
     outputs:
       releases: ${{ steps.versions.outputs.releases }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -67,7 +68,7 @@ jobs:
     name: Package and test ${{ matrix.release.version }} (${{ matrix.platform.arch }})
     runs-on: ${{ matrix.platform.runner }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -106,7 +107,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends adduser bind9-dnsutils init-system-helpers
           sudo DEB_PACKAGE_SUFFIX="$DEB_PACKAGE_SUFFIX" scripts/test-deb -s "$PACKAGE"
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coredns-${{ matrix.release.version }}-${{ matrix.platform.arch }}
           path: ${{ steps.package.outputs.path }}
@@ -121,12 +122,12 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         id: checkout
         with:
           persist-credentials: false
 
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         id: artifacts
         if: needs.test.result == 'success'
         with:

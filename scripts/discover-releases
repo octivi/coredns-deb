@@ -1,13 +1,10 @@
-#!/usr/bin/env bash
-
+#!/bin/bash
 # SPDX-FileCopyrightText: 2026  IMAGIN sp. z o.o.
 # SPDX-FileContributor: Marcin Engelmann <mengelmann@octivi.com>
 # SPDX-License-Identifier: MIT
 #
 # This file is part of the configuration created by Octivi's DevOps team.
 # Details at https://octivi.com/devops
-
-# Octivi Bash Boilerplate copyright (c) 2016-2026 IMAGIN sp. z o.o.
 
 # >>> OBB:BEGIN variant=header source=local version=local
 ################################################################################

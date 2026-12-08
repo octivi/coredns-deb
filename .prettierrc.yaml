@@ -5,7 +5,9 @@
 #
 # This file is part of the configuration created by Octivi's DevOps team.
 # Details at https://octivi.com/devops
+#
 # https://prettier.io/docs/configuration
+
 printWidth: 120
 tabWidth: 2
 useTabs: false
@@ -14,3 +16,8 @@ overrides:
     options:
       printWidth: 100
       proseWrap: always
+  - files:
+      - '*.yml'
+      - '*.yaml'
+    options:
+      singleQuote: true

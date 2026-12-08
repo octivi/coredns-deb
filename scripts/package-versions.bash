@@ -4,6 +4,7 @@
 #
 # This file is part of the configuration created by Octivi's DevOps team.
 # Details at https://octivi.com/devops
+
 # shellcheck shell=bash
 # shellcheck disable=SC2034 # Callers use the suffix and version patterns.
 

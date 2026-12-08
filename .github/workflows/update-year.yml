@@ -13,6 +13,7 @@
 # automatically disable on: schedule execution.
 #
 # Cron in Actions may be delayed (does not guarantee execution to the minute).
+
 name: Update year in headers & create a PR
 
 on:

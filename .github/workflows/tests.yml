@@ -5,6 +5,7 @@
 #
 # This file is part of the configuration created by Octivi's DevOps team.
 # Details at https://octivi.com/devops
+
 name: Tests
 
 on:
