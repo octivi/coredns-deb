@@ -33,6 +33,9 @@ IFS=$'\n\t'
 ################################################################################
 # <<< OBB:END
 
+# shellcheck source-path=SCRIPTDIR
+source "${__my_dir}/package-versions.bash"
+
 test_systemd=false
 test_dir=''
 listener_pid=''
@@ -189,7 +192,7 @@ main() {
   local package version previous_version previous_package
   package="$(realpath -- "$1")"
   version="$(dpkg-deb --field "${package}" Version)"
-  [[ "${version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+-0octivi[1-9][0-9]*$ ]] || fail "Unexpected package version: ${version}"
+  [[ "${version}" =~ ${package_version_pattern} ]] || fail "Unexpected package version: ${version}"
   [[ "$(dpkg-deb --field "${package}" Architecture)" == "$(dpkg --print-architecture)" ]] \
     || fail 'The package must match the test-system architecture.'
 
@@ -197,7 +200,7 @@ main() {
   trap cleanup EXIT
   trap 'exit 130' INT
   trap 'exit 143' TERM
-  previous_version="${version%-*}-0octivi0"
+  previous_version="${version%-*}${packaging_suffix}0"
   previous_package="${test_dir}/previous.deb"
   dpkg-deb --raw-extract "${package}" "${test_dir}/previous"
   sed -i "s/^Version: .*/Version: ${previous_version}/" "${test_dir}/previous/DEBIAN/control"

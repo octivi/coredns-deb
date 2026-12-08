@@ -33,46 +33,133 @@ IFS=$'\n\t'
 ################################################################################
 # <<< OBB:END
 
+# shellcheck source-path=SCRIPTDIR
+source "${__my_dir}/package-versions.bash"
+
+readonly draft_marker_prefix='<!-- coredns-deb: publishing '
+readonly notes_prefix='Debian 13 and Ubuntu 26.04 LTS packages for amd64 and arm64 using the original [CoreDNS '
+work_dir=''
+draft_marker=''
+pending_tag=''
+pending_id=''
+upload_pid=''
+
+repository_releases() {
+  gh api --paginate --slurp "repos/$GH_REPO/releases?per_page=100" | jq -c '[.[][]]'
+}
+
+remove_draft() {
+  local id="$1" tag="$2" draft
+  draft=$(gh api "repos/$GH_REPO/releases/$id" |
+    jq -r --arg tag "$tag" '.draft == true and .tag_name == $tag') || return
+  if [[ "$draft" == true ]]; then
+    gh api --method DELETE --silent "repos/$GH_REPO/releases/$id" || return
+    printf 'Removed draft %s and its assets.\n' "$tag"
+  fi
+}
+
+remove_interrupted_drafts() {
+  local drafts id tag status=0
+  drafts=$(repository_releases | jq -r --arg pattern "${package_tag_pattern}" \
+    --arg marker "$draft_marker_prefix" --arg notes "$notes_prefix" '
+    .[]
+    | select(.draft == true and .prerelease == false and (.tag_name | test($pattern; "s")))
+    | .tag_name as $tag
+    | select(((.body // "") | contains("\n" + $marker + $tag + " ")) or
+             (.author.login == "github-actions[bot]" and .name == ("CoreDNS " + .tag_name[1:])
+              and ((.body // "") | startswith($notes))))
+    | [.id, .tag_name] | @tsv
+  ') || return
+  [[ -n "$drafts" ]] || return 0
+  while IFS=$'\t' read -r id tag; do
+    remove_draft "$id" "$tag" || status=1
+  done <<< "$drafts"
+  return "$status"
+}
+
+remove_pending_draft() {
+  [[ -n "$pending_tag" ]] || return 0
+  local id="$pending_id"
+  if [[ -z "$id" ]]; then
+    # A failed request may have created the draft before its response reached us.
+    id=$(repository_releases | jq -r --arg tag "$pending_tag" --arg marker "$draft_marker" '
+      first(.[] | select(.tag_name == $tag and ((.body // "") | contains($marker))) | .id) // empty
+    ') || return
+  fi
+  if [[ -n "$id" ]]; then
+    remove_draft "$id" "$pending_tag" || return
+  fi
+  pending_id=''
+  pending_tag=''
+}
+
+cleanup() {
+  local status="$1"
+  if [[ -n "$upload_pid" ]]; then
+    kill "$upload_pid" 2>/dev/null || true
+    wait "$upload_pid" 2>/dev/null || true
+  fi
+  if ! remove_pending_draft; then
+    printf 'Could not clean up draft %s. Cleanup will retry on the next release run.\n' "$pending_tag" >&2
+  fi
+  if [[ -n "$work_dir" ]]; then
+    rm -rf -- "$work_dir"
+  fi
+  exit "$status"
+}
+
 publish_release() {
   local release="$1"
-  local tag upstream_tag version repository_releases existing published_versions published
-  local latest=true
-  tag=$(jq -er '.release_tag' <<< "$release")
-  upstream_tag=$(jq -er '.upstream_tag' <<< "$release")
-  version=$(jq -er '.version' <<< "$release")
-  repository_releases=$(gh api --paginate --slurp "repos/$GH_REPO/releases?per_page=100")
-  existing=$(jq -c --arg tag "$tag" 'first(.[][] | select(.tag_name == $tag)) // null' <<< "$repository_releases")
-  if [[ $(jq -r '.draft' <<< "$existing") == false ]]; then
-    printf '%s is already published.\n' "$tag"
-    return
+  local tag upstream_tag version releases existing published_tags published
+  local latest=true upload_status=0
+  tag=$(jq -er '.release_tag' <<< "$release") || return
+  if [[ ! "$tag" =~ ${package_tag_pattern} ]]; then
+    printf 'Invalid packaging release tag: %s\n' "$tag" >&2
+    return 1
+  fi
+  version="${tag#v}"
+  upstream_tag="${tag%"${packaging_suffix}"*}"
+
+  releases=$(repository_releases) || return
+  published_tags=$(published_package_tags <<< "$releases" | jq -r '.[]') || return
+  existing=$(jq -r --arg tag "$tag" 'any(.[]; .tag_name == $tag)' <<< "$releases") || return
+  if [[ "$existing" == true ]]; then
+    if grep -Fxq -- "$tag" <<< "$published_tags"; then
+      printf '%s is already published.\n' "$tag"
+      return 0
+    fi
+    printf 'An existing draft or prerelease already uses %s.\n' "$tag" >&2
+    return 1
   fi
 
-  local packages=("coredns_${version}_amd64.deb" "coredns_${version}_arm64.deb")
-  sha256sum "${packages[@]}" > SHA256SUMS
-  if [[ "$existing" == null ]]; then
-    local upstream_url="https://github.com/coredns/coredns/releases/tag/$upstream_tag"
-    gh release create "$tag" --draft --target "$GITHUB_SHA" --title "CoreDNS $version" \
-      --notes "Debian 13 and Ubuntu 26.04 LTS packages for amd64 and arm64 using the original [CoreDNS $upstream_tag]($upstream_url) executables."
-  elif [[ $(jq -r '.target_commitish' <<< "$existing") != "$GITHUB_SHA" ]]; then
-    printf 'Draft %s belongs to a different packaging commit. Use a new revision.\n' "$tag" >&2
-    exit 1
-  fi
-  gh release upload "$tag" "${packages[@]}" SHA256SUMS --clobber
-
-  published_versions=$(jq -r '
-    .[][]
-    | select(.draft == false and .prerelease == false)
-    | .tag_name
-    | select(test("^v[0-9]+\\.[0-9]+\\.[0-9]+-0octivi[1-9][0-9]*$"))
-    | ltrimstr("v")
-  ' <<< "$repository_releases")
   while IFS= read -r published; do
-    if [[ -n "$published" ]] && dpkg --compare-versions "$published" gt "$version"; then
+    if [[ -n "$published" ]] && dpkg --compare-versions "${published#v}" gt "$version"; then
       latest=false
       break
     fi
-  done <<< "$published_versions"
-  gh release edit "$tag" --draft=false --latest="$latest"
+  done <<< "$published_tags"
+
+  local packages=("coredns_${version}_amd64.deb" "coredns_${version}_arm64.deb")
+  local manifest="$work_dir/SHA256SUMS"
+  sha256sum "${packages[@]}" > "$manifest" || return
+
+  local upstream_url="https://github.com/coredns/coredns/releases/tag/$upstream_tag" notes
+  draft_marker="$draft_marker_prefix$tag ${work_dir##*/} -->"
+  printf -v notes '%s%s](%s) executables.\n\n%s' "$notes_prefix" "$upstream_tag" "$upstream_url" "$draft_marker"
+  pending_tag="$tag"
+  pending_id=$(gh api --method POST "repos/$GH_REPO/releases" --field draft=true \
+    --raw-field "tag_name=$tag" --raw-field "target_commitish=$GITHUB_SHA" \
+    --raw-field "name=CoreDNS $version" --raw-field "body=$notes" | jq -er '.id') || return
+  gh release upload "$tag" "${packages[@]}" "$manifest" &
+  upload_pid=$!
+  wait "$upload_pid" || upload_status=$?
+  upload_pid=''
+  (( upload_status == 0 )) || return "$upload_status"
+  gh api --method PATCH --silent "repos/$GH_REPO/releases/$pending_id" \
+    --field draft=false --raw-field "make_latest=$latest" || return
+  pending_id=''
+  pending_tag=''
+  printf 'Published %s.\n' "$tag"
 }
 
 main() {
@@ -82,14 +169,28 @@ main() {
   fi
   : "${GH_REPO:?}" "${GITHUB_SHA:?}"
 
-  local releases release
+  local releases release status=0
   releases=$(jq -c '.[]' <<< "${RELEASES:?}")
-  [[ -n "$releases" ]] || return 0
+  remove_interrupted_drafts || status=1
+  [[ -n "$releases" ]] || return "$status"
 
   cd -- "$1"
+  work_dir=$(mktemp -d)
+  trap 'cleanup "$?"' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
   while IFS= read -r release; do
-    publish_release "$release"
+    if ! publish_release "$release"; then
+      printf 'Failed to publish release %s.\n' "$release" >&2
+      if ! remove_pending_draft; then
+        printf 'Could not clean up draft %s. Cleanup will retry on the next release run.\n' "$pending_tag" >&2
+        pending_id=''
+        pending_tag=''
+      fi
+      status=1
+    fi
   done <<< "$releases"
+  return "$status"
 }
 
 main "$@"

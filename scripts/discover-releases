@@ -33,16 +33,19 @@ IFS=$'\n\t'
 ################################################################################
 # <<< OBB:END
 
+# shellcheck source-path=SCRIPTDIR
+source "${__my_dir}/package-versions.bash"
+
 main() {
   local event="${GITHUB_EVENT_NAME:?}"
   local requested_tag="${REQUESTED_TAG:-}"
   local revision="${REVISION:-1}"
   local upstream=repos/coredns/coredns/releases
-  local stable_tag='^v[0-9]+\.[0-9]+\.[0-9]+$'
   local first_upstream_tag=v1.15.0
+  local automatic=false
   local candidates releases published
 
-  if [[ ! "$revision" =~ ^[1-9][0-9]*$ ]]; then
+  if [[ ! "$revision" =~ ^${revision_pattern}$ ]]; then
     echo 'The packaging revision must be a positive integer.' >&2
     exit 1
   fi
@@ -50,7 +53,7 @@ main() {
   if [[ "$event" == pull_request ]]; then
     candidates=$(gh api "$upstream/latest" | jq -c '[.]')
   elif [[ -n "$requested_tag" ]]; then
-    if [[ ! "$requested_tag" =~ $stable_tag ]]; then
+    if [[ ! "$requested_tag" =~ ${stable_tag_pattern} ]]; then
       echo 'Specify a stable upstream tag in the form vX.Y.Z.' >&2
       exit 1
     fi
@@ -60,28 +63,21 @@ main() {
       echo 'A packaging revision other than 1 requires an upstream tag.' >&2
       exit 1
     fi
-    candidates=$(gh api --paginate --slurp "$upstream?per_page=100" |
-      jq -c --arg first "$first_upstream_tag" '
-        [.[][]] as $releases
-        | (first($releases[] | select(.tag_name == $first) | .published_at)
-            // error("First managed CoreDNS release is unavailable")) as $start
-        | [$releases[] | select(.published_at >= $start)]
-        | sort_by(.published_at)
-      ')
+    automatic=true
+    candidates=$(gh api --paginate --slurp "$upstream?per_page=100" | jq -c '[.[][]]')
   fi
 
-  releases=$(jq -c --arg tag_pattern "$stable_tag" --arg revision "$revision" '
-    [
-      .[]
-      | select(.draft == false and .prerelease == false and (.tag_name | test($tag_pattern)))
-      | {
-          upstream_tag: .tag_name,
-          date: .published_at,
-          revision: $revision,
-          release_tag: (.tag_name + "-0octivi" + $revision),
-          version: ((.tag_name | ltrimstr("v")) + "-0octivi" + $revision)
-        }
-    ]
+  releases=$(jq -c --arg pattern "${stable_tag_pattern}" --arg suffix "${packaging_suffix}" \
+    --arg revision "$revision" --arg first "$first_upstream_tag" --argjson automatic "$automatic" '
+    map(select(.draft == false and .prerelease == false and (.tag_name | test($pattern; "s"))))
+    | if $automatic then
+        (first(.[] | select(.tag_name == $first) | .published_at)
+          // error("First managed CoreDNS release is unavailable")) as $start
+        | map(select(.published_at >= $start)) | sort_by(.published_at)
+      else . end
+    | map({upstream_tag: .tag_name, date: .published_at, revision: $revision,
+           version: (.tag_name[1:] + $suffix + $revision)}
+          | . + {release_tag: ("v" + .version)})
   ' <<< "$candidates")
   if [[ "$releases" == '[]' && ( "$event" == pull_request || -n "$requested_tag" ) ]]; then
     echo 'No matching stable CoreDNS release was found.' >&2
@@ -90,11 +86,11 @@ main() {
 
   if [[ "$event" != pull_request ]]; then
     published=$(gh api --paginate --slurp "repos/${GITHUB_REPOSITORY:?}/releases?per_page=100" |
-      jq -c '[.[][] | select(.draft == false) | .tag_name]')
-    releases=$(jq -c --argjson published "$published" --arg requested "$requested_tag" '
+      jq -c '[.[][]]' | published_package_tags)
+    releases=$(jq -c --argjson published "$published" --argjson automatic "$automatic" --arg suffix "${packaging_suffix}" '
       map(. as $candidate | select(
-        if $requested == "" then
-          all($published[]; startswith($candidate.upstream_tag + "-0octivi") | not)
+        if $automatic then
+          all($published[]; startswith($candidate.upstream_tag + $suffix) | not)
         else
           $published | index($candidate.release_tag) | not
         end

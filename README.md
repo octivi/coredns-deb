@@ -81,7 +81,9 @@ stable releases published from `v1.15.0` onward. Its manual trigger accepts an
 explicit upstream tag and packaging revision for a backfill or a packaging fix. Publishing runs from
 the default branch. The workflow tests both architectures on Debian 13 and
 Ubuntu 26.04, then uploads both packages and `SHA256SUMS` to a draft before
-publishing it. Pull requests run the package tests without publishing.
+publishing it. A failed publication deletes its draft and partial uploads.
+If the run is interrupted before cleanup, the next release run removes the
+abandoned draft. Pull requests run the package tests without publishing.
 [GitHub Actions workflow](.github/workflows/packages.yml)
 
 The Ubuntu jobs exercise the service with a running systemd manager. The

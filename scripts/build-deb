@@ -33,6 +33,9 @@ IFS=$'\n\t'
 ################################################################################
 # <<< OBB:END
 
+# shellcheck source-path=SCRIPTDIR
+source "${__my_dir}/package-versions.bash"
+
 readonly upstream_repo='https://github.com/coredns/coredns'
 readonly packaging_dir="${__my_dir}/../packaging"
 readonly maintainer='Marcin Engelmann <mengelmann@octivi.com>'
@@ -79,9 +82,9 @@ parse_args() {
   shift $((OPTIND - 1))
 
   (( $# == 0 )) || die 2 "Unexpected positional arguments: $*"
-  [[ "${tag}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die 2 'Specify a stable tag with -t vX.Y.Z.'
+  [[ "${tag}" =~ ${stable_tag_pattern} ]] || die 2 'Specify a stable tag with -t vX.Y.Z.'
   [[ "${arch}" == amd64 || "${arch}" == arm64 ]] || die 2 'Supported architectures: amd64 and arm64.'
-  [[ "${revision}" =~ ^[1-9][0-9]*$ ]] || die 2 'The revision must be a positive integer.'
+  [[ "${revision}" =~ ^${revision_pattern}$ ]] || die 2 'The revision must be a positive integer.'
   [[ -n "${output_dir}" ]] || die 2 'Specify a nonempty output directory.'
 }
 
@@ -186,7 +189,7 @@ build_package() {
 main() {
   parse_args "$@"
 
-  local package_version="${tag#v}-0octivi${revision}"
+  local package_version="${tag#v}${packaging_suffix}${revision}"
   local file_name="coredns_${package_version}_${arch}.deb"
   umask 022
   mkdir -p -- "${output_dir}"
