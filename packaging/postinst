@@ -21,6 +21,9 @@ if [ "$1" = configure ]; then
                 enabled|enabled-runtime)
                     deb-systemd-invoke try-restart coredns.service
                     ;;
+                *)
+                    :
+                    ;;
             esac
         fi
     fi

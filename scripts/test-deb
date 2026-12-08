@@ -56,10 +56,12 @@ cleanup() {
 }
 
 assert_dns() {
-  local attempt
+  local attempt udp_answer tcp_answer
   for (( attempt = 0; attempt < 30; attempt++ )); do
-    if [[ "$(dig @127.0.0.1 -p 1053 localhost. A +short +tries=1 +time=1)" == 127.0.0.1 &&
-          "$(dig @127.0.0.1 -p 1053 localhost. A +tcp +short +tries=1 +time=1)" == 127.0.0.1 ]]; then
+    if udp_answer="$(dig @127.0.0.1 -p 1053 localhost. A +short +tries=1 +time=1)" &&
+       [[ "${udp_answer}" == 127.0.0.1 ]] &&
+       tcp_answer="$(dig @127.0.0.1 -p 1053 localhost. A +tcp +short +tries=1 +time=1)" &&
+       [[ "${tcp_answer}" == 127.0.0.1 ]]; then
       return
     fi
     sleep 1
@@ -79,12 +81,14 @@ invocation_id() {
 }
 
 test_first_installation() {
-  local package="$1" version="$2" service_user
+  local package="$1" version="$2" service_user service_group installed_version
   printf '%s\n' 'Testing first installation.'
   install_package "${package}"
-  [[ "$(dpkg-query -W -f='${Version}' coredns)" == "${version}" ]] || fail 'Unexpected version after first installation.'
+  installed_version="$(dpkg-query -W -f='${Version}' coredns)"
+  [[ "${installed_version}" == "${version}" ]] || fail 'Unexpected version after first installation.'
   service_user="$(id -u coredns)"
-  [[ "${service_user}" != 0 && "$(id -gn coredns)" == coredns ]] || fail 'The service account was not set up correctly.'
+  service_group="$(id -gn coredns)"
+  [[ "${service_user}" != 0 && "${service_group}" == coredns ]] || fail 'The service account was not set up correctly.'
 
   if "${test_systemd}"; then
     ! systemctl --quiet is-enabled "${unit}" || fail 'First install enabled the service.'
@@ -93,20 +97,25 @@ test_first_installation() {
 }
 
 test_upgrade() {
-  local package="$1" version="$2" service_user original_invocation
+  local package="$1" version="$2" service_user original_invocation current_invocation
+  local installed_version current_user service_pid process_user
   printf '%s\n' 'Testing upgrade.'
   service_user="$(id -u coredns)"
   if "${test_systemd}"; then
     systemctl enable --now "${unit}"
     assert_dns
-    [[ "$(ps -o euid= -p "$(systemctl show --property=MainPID --value "${unit}")" | tr -d ' ')" == "${service_user}" ]] \
+    service_pid="$(systemctl show --property=MainPID --value "${unit}")"
+    process_user="$(ps -o euid= -p "${service_pid}" | tr -d ' ')"
+    [[ "${process_user}" == "${service_user}" ]] \
       || fail 'The service is not running as the coredns user.'
     original_invocation="$(invocation_id)"
   fi
 
   install_package "${package}"
-  [[ "$(dpkg-query -W -f='${Version}' coredns)" == "${version}" ]] || fail 'Unexpected version after upgrade.'
-  [[ "$(id -u coredns)" == "${service_user}" ]] || fail 'The service account UID changed during upgrade.'
+  installed_version="$(dpkg-query -W -f='${Version}' coredns)"
+  [[ "${installed_version}" == "${version}" ]] || fail 'Unexpected version after upgrade.'
+  current_user="$(id -u coredns)"
+  [[ "${current_user}" == "${service_user}" ]] || fail 'The service account UID changed during upgrade.'
   dpkg-query -W -f='${Conffiles}\n' coredns |
     awk -v path="${corefile}" '$1 == path { found = 1 } END { exit !found }' \
     || fail 'The package did not register the Corefile as a conffile.'
@@ -115,7 +124,8 @@ test_upgrade() {
   if "${test_systemd}"; then
     systemctl --quiet is-enabled "${unit}"
     systemctl --quiet is-active "${unit}"
-    [[ "$(invocation_id)" != "${original_invocation}" ]] || fail 'The enabled, active service was not restarted.'
+    current_invocation="$(invocation_id)"
+    [[ "${current_invocation}" != "${original_invocation}" ]] || fail 'The enabled, active service was not restarted.'
     assert_dns
   fi
 }
@@ -129,24 +139,26 @@ test_reinstall_with_stopped_service() {
 }
 
 test_reinstall_with_disabled_service() {
-  local original_invocation
+  local original_invocation current_invocation
   printf '%s\n' 'Testing reinstall with the service disabled and active.'
   systemctl disable "${unit}"
   systemctl start "${unit}"
   original_invocation="$(invocation_id)"
   install_package "$1"
   [[ "$(systemctl is-enabled "${unit}" || true)" == disabled ]] || fail 'Reinstall changed the disabled state.'
-  [[ "$(invocation_id)" == "${original_invocation}" ]] || fail 'The disabled, active service was restarted.'
+  current_invocation="$(invocation_id)"
+  [[ "${current_invocation}" == "${original_invocation}" ]] || fail 'The disabled, active service was restarted.'
 }
 
 test_reinstall_with_masked_service() {
-  local original_invocation
+  local original_invocation current_invocation
   printf '%s\n' 'Testing reinstall with the service masked and active.'
   original_invocation="$(invocation_id)"
   systemctl mask "${unit}"
   install_package "$1"
   [[ "$(systemctl is-enabled "${unit}" || true)" == masked ]] || fail 'Reinstall changed the masked state.'
-  [[ "$(invocation_id)" == "${original_invocation}" ]] || fail 'The masked, active service was restarted.'
+  current_invocation="$(invocation_id)"
+  [[ "${current_invocation}" == "${original_invocation}" ]] || fail 'The masked, active service was restarted.'
   systemctl unmask "${unit}"
 }
 
@@ -187,11 +199,13 @@ main() {
   fi
 
   configure_package_versions
-  local package version previous_version previous_package
+  local package version previous_version previous_package package_arch host_arch
   package="$(realpath -- "$1")"
   version="$(dpkg-deb --field "${package}" Version)"
   [[ "${version}" =~ ${package_version_pattern} ]] || fail "Unexpected package version: ${version}"
-  [[ "$(dpkg-deb --field "${package}" Architecture)" == "$(dpkg --print-architecture)" ]] \
+  package_arch="$(dpkg-deb --field "${package}" Architecture)"
+  host_arch="$(dpkg --print-architecture)"
+  [[ "${package_arch}" == "${host_arch}" ]] \
     || fail 'The package must match the test-system architecture.'
 
   test_dir="$(mktemp -d)"

@@ -17,4 +17,7 @@ case "$1" in
             systemctl --system daemon-reload
         fi
         ;;
+    *)
+        :
+        ;;
 esac

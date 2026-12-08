@@ -44,30 +44,30 @@ main() {
   local automatic=false
   local candidates releases published
 
-  if [[ ! "$revision" =~ ^${revision_pattern}$ ]]; then
+  if [[ ! "${revision}" =~ ^${revision_pattern}$ ]]; then
     echo 'The packaging revision must be a positive integer.' >&2
     exit 1
   fi
 
-  if [[ "$event" == pull_request ]]; then
-    candidates=$(gh api "$upstream/latest" | jq -c '[.]')
-  elif [[ -n "$requested_tag" ]]; then
-    if [[ ! "$requested_tag" =~ ${stable_tag_pattern} ]]; then
+  if [[ "${event}" == pull_request ]]; then
+    candidates=$(gh api "${upstream}/latest" | jq -c '[.]')
+  elif [[ -n "${requested_tag}" ]]; then
+    if [[ ! "${requested_tag}" =~ ${stable_tag_pattern} ]]; then
       echo 'Specify a stable upstream tag in the form vX.Y.Z.' >&2
       exit 1
     fi
-    candidates=$(gh api "$upstream/tags/$requested_tag" | jq -c '[.]')
+    candidates=$(gh api "${upstream}/tags/${requested_tag}" | jq -c '[.]')
   else
-    if [[ "$revision" != 1 ]]; then
+    if [[ "${revision}" != 1 ]]; then
       echo 'A packaging revision other than 1 requires an upstream tag.' >&2
       exit 1
     fi
     automatic=true
-    candidates=$(gh api --paginate --slurp "$upstream?per_page=100" | jq -c '[.[][]]')
+    candidates=$(gh api --paginate --slurp "${upstream}?per_page=100" | jq -c '[.[][]]')
   fi
 
   releases=$(jq -c --arg pattern "${stable_tag_pattern}" --arg suffix "${packaging_suffix}" \
-    --arg revision "$revision" --arg first "$first_upstream_tag" --argjson automatic "$automatic" '
+    --arg revision "${revision}" --arg first "${first_upstream_tag}" --argjson automatic "${automatic}" '
     map(select(.draft == false and .prerelease == false and (.tag_name | test($pattern; "s"))))
     | if $automatic then
         (first(.[] | select(.tag_name == $first) | .published_at)
@@ -77,16 +77,16 @@ main() {
     | map({upstream_tag: .tag_name, date: .published_at, revision: $revision,
            version: (.tag_name[1:] + $suffix + $revision)}
           | . + {release_tag: ("v" + .version)})
-  ' <<< "$candidates")
-  if [[ "$releases" == '[]' && ( "$event" == pull_request || -n "$requested_tag" ) ]]; then
+  ' <<< "${candidates}")
+  if [[ "${releases}" == '[]' && ( "${event}" == pull_request || -n "${requested_tag}" ) ]]; then
     echo 'No matching stable CoreDNS release was found.' >&2
     exit 1
   fi
 
-  if [[ "$event" != pull_request ]]; then
+  if [[ "${event}" != pull_request ]]; then
     published=$(gh api --paginate --slurp "repos/${GITHUB_REPOSITORY:?}/releases?per_page=100" |
       jq -c '[.[][]]' | published_package_tags)
-    releases=$(jq -c --argjson published "$published" --argjson automatic "$automatic" --arg suffix "${packaging_suffix}" '
+    releases=$(jq -c --argjson published "${published}" --argjson automatic "${automatic}" --arg suffix "${packaging_suffix}" '
       map(. as $candidate | select(
         if $automatic then
           all($published[]; startswith($candidate.upstream_tag + $suffix) | not)
@@ -94,10 +94,10 @@ main() {
           $published | index($candidate.release_tag) | not
         end
       ))
-    ' <<< "$releases")
+    ' <<< "${releases}")
   fi
 
-  printf 'releases=%s\n' "$releases"
+  printf 'releases=%s\n' "${releases}"
 }
 
 main

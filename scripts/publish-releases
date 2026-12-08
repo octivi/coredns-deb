@@ -42,24 +42,26 @@ pending_id=''
 upload_pid=''
 
 repository_releases() {
-  gh api --paginate --slurp "repos/$GH_REPO/releases?per_page=100" | jq -c '[.[][]]'
+  gh api --paginate --slurp "repos/${GH_REPO:?}/releases?per_page=100" | jq -c '[.[][]]'
 }
 
 remove_draft() {
   local id="$1" tag="$2" draft
-  draft=$(gh api "repos/$GH_REPO/releases/$id" |
-    jq -r --arg tag "$tag" '.draft == true and .tag_name == $tag') || return
-  if [[ "$draft" == true ]]; then
-    gh api --method DELETE --silent "repos/$GH_REPO/releases/$id" || return
-    printf 'Removed draft %s and its assets.\n' "$tag"
+  draft=$(gh api "repos/${GH_REPO:?}/releases/${id}" |
+    jq -r --arg tag "${tag}" '.draft == true and .tag_name == $tag') || return
+  if [[ "${draft}" == true ]]; then
+    gh api --method DELETE --silent "repos/${GH_REPO:?}/releases/${id}" || return
+    printf 'Removed draft %s and its assets.\n' "${tag}"
   fi
 }
 
+# Called helpers propagate errors explicitly; conditional calls allow cleanup and retries.
+# shellcheck disable=SC2310
 remove_interrupted_drafts() {
   local drafts id tag status=0
   # Include workflow drafts left by runs with an older suffix.
   drafts=$(repository_releases | jq -r --arg pattern "${managed_tag_pattern}" \
-    --arg marker "$draft_marker_prefix" --arg notes "$notes_prefix" '
+    --arg marker "${draft_marker_prefix}" --arg notes "${notes_prefix}" '
     .[]
     | select(.draft == true and .prerelease == false and (.tag_name | test($pattern; "s")))
     | .tag_name as $tag
@@ -68,101 +70,109 @@ remove_interrupted_drafts() {
               and ((.body // "") | startswith($notes))))
     | [.id, .tag_name] | @tsv
   ') || return
-  [[ -n "$drafts" ]] || return 0
+  [[ -n "${drafts}" ]] || return 0
   while IFS=$'\t' read -r id tag; do
-    remove_draft "$id" "$tag" || status=1
-  done <<< "$drafts"
-  return "$status"
+    remove_draft "${id}" "${tag}" || status=1
+  done <<< "${drafts}"
+  return "${status}"
 }
 
+# Called helpers propagate errors explicitly; conditional calls allow cleanup and retries.
+# shellcheck disable=SC2310
 remove_pending_draft() {
-  [[ -n "$pending_tag" ]] || return 0
-  local id="$pending_id"
-  if [[ -z "$id" ]]; then
+  [[ -n "${pending_tag}" ]] || return 0
+  local id="${pending_id}"
+  if [[ -z "${id}" ]]; then
     # A failed request may have created the draft before its response reached us.
-    id=$(repository_releases | jq -r --arg tag "$pending_tag" --arg marker "$draft_marker" '
+    id=$(repository_releases | jq -r --arg tag "${pending_tag}" --arg marker "${draft_marker}" '
       first(.[] | select(.tag_name == $tag and ((.body // "") | contains($marker))) | .id) // empty
     ') || return
   fi
-  if [[ -n "$id" ]]; then
-    remove_draft "$id" "$pending_tag" || return
+  if [[ -n "${id}" ]]; then
+    remove_draft "${id}" "${pending_tag}" || return
   fi
   pending_id=''
   pending_tag=''
 }
 
+# Called helpers propagate errors explicitly; conditional calls allow cleanup and retries.
+# shellcheck disable=SC2310
 cleanup() {
   local status="$1"
-  if [[ -n "$upload_pid" ]]; then
-    kill "$upload_pid" 2>/dev/null || true
-    wait "$upload_pid" 2>/dev/null || true
+  if [[ -n "${upload_pid}" ]]; then
+    kill "${upload_pid}" 2>/dev/null || true
+    wait "${upload_pid}" 2>/dev/null || true
   fi
   if ! remove_pending_draft; then
-    printf 'Could not clean up draft %s. Cleanup will retry on the next release run.\n' "$pending_tag" >&2
+    printf 'Could not clean up draft %s. Cleanup will retry on the next release run.\n' "${pending_tag}" >&2
   fi
-  if [[ -n "$work_dir" ]]; then
-    rm -rf -- "$work_dir"
+  if [[ -n "${work_dir}" ]]; then
+    rm -rf -- "${work_dir}"
   fi
-  exit "$status"
+  exit "${status}"
 }
 
+# Called helpers propagate errors explicitly; conditional calls allow cleanup and retries.
+# shellcheck disable=SC2310
 publish_release() {
   local release="$1"
   local tag upstream_tag version releases existing published_tags published
   local latest=true upload_status=0
-  tag=$(jq -er '.release_tag' <<< "$release") || return
-  if [[ ! "$tag" =~ ${package_tag_pattern} ]]; then
-    printf 'Invalid packaging release tag: %s\n' "$tag" >&2
+  tag=$(jq -er '.release_tag' <<< "${release}") || return
+  if [[ ! "${tag}" =~ ${package_tag_pattern} ]]; then
+    printf 'Invalid packaging release tag: %s\n' "${tag}" >&2
     return 1
   fi
   version="${tag#v}"
   upstream_tag="${tag%"${packaging_suffix}"*}"
 
   releases=$(repository_releases) || return
-  published_tags=$(published_package_tags <<< "$releases" | jq -r '.[]') || return
-  existing=$(jq -r --arg tag "$tag" 'any(.[]; .tag_name == $tag)' <<< "$releases") || return
-  if [[ "$existing" == true ]]; then
-    if grep -Fxq -- "$tag" <<< "$published_tags"; then
-      printf '%s is already published.\n' "$tag"
+  published_tags=$(published_package_tags <<< "${releases}" | jq -r '.[]') || return
+  existing=$(jq -r --arg tag "${tag}" 'any(.[]; .tag_name == $tag)' <<< "${releases}") || return
+  if [[ "${existing}" == true ]]; then
+    if grep -Fxq -- "${tag}" <<< "${published_tags}"; then
+      printf '%s is already published.\n' "${tag}"
       return 0
     fi
-    printf 'An existing draft or prerelease already uses %s.\n' "$tag" >&2
+    printf 'An existing draft or prerelease already uses %s.\n' "${tag}" >&2
     return 1
   fi
 
   while IFS= read -r published; do
-    if [[ -n "$published" ]] && dpkg --compare-versions "${published#v}" gt "$version"; then
+    if [[ -n "${published}" ]] && dpkg --compare-versions "${published#v}" gt "${version}"; then
       latest=false
       break
     fi
-  done <<< "$published_tags"
+  done <<< "${published_tags}"
 
   local packages=("coredns_${version}_amd64.deb" "coredns_${version}_arm64.deb")
-  local manifest="$work_dir/SHA256SUMS"
-  sha256sum "${packages[@]}" > "$manifest" || return
+  local manifest="${work_dir}/SHA256SUMS"
+  sha256sum "${packages[@]}" > "${manifest}" || return
 
-  local upstream_url="https://github.com/coredns/coredns/releases/tag/$upstream_tag" notes
-  draft_marker="$draft_marker_prefix$tag ${work_dir##*/} -->"
-  printf -v notes '%s%s](%s) executables.\n\n%s' "$notes_prefix" "$upstream_tag" "$upstream_url" "$draft_marker"
-  pending_tag="$tag"
-  pending_id=$(gh api --method POST "repos/$GH_REPO/releases" --field draft=true \
-    --raw-field "tag_name=$tag" --raw-field "target_commitish=$GITHUB_SHA" \
-    --raw-field "name=CoreDNS $version" --raw-field "body=$notes" | jq -er '.id') || return
-  gh release upload "$tag" "${packages[@]}" "$manifest" &
+  local upstream_url="https://github.com/coredns/coredns/releases/tag/${upstream_tag}" notes
+  draft_marker="${draft_marker_prefix}${tag} ${work_dir##*/} -->"
+  printf -v notes '%s%s](%s) executables.\n\n%s' "${notes_prefix}" "${upstream_tag}" "${upstream_url}" "${draft_marker}"
+  pending_tag="${tag}"
+  pending_id=$(gh api --method POST "repos/${GH_REPO:?}/releases" --field draft=true \
+    --raw-field "tag_name=${tag}" --raw-field "target_commitish=${GITHUB_SHA:?}" \
+    --raw-field "name=CoreDNS ${version}" --raw-field "body=${notes}" | jq -er '.id') || return
+  gh release upload "${tag}" "${packages[@]}" "${manifest}" &
   upload_pid=$!
-  wait "$upload_pid" || upload_status=$?
+  wait "${upload_pid}" || upload_status=$?
   upload_pid=''
-  (( upload_status == 0 )) || return "$upload_status"
-  gh api --method PATCH --silent "repos/$GH_REPO/releases/$pending_id" \
-    --field draft=false --raw-field "make_latest=$latest" || return
+  (( upload_status == 0 )) || return "${upload_status}"
+  gh api --method PATCH --silent "repos/${GH_REPO:?}/releases/${pending_id}" \
+    --field draft=false --raw-field "make_latest=${latest}" || return
   pending_id=''
   pending_tag=''
-  printf 'Published %s.\n' "$tag"
+  printf 'Published %s.\n' "${tag}"
 }
 
+# Called helpers propagate errors explicitly; conditional calls allow cleanup and retries.
+# shellcheck disable=SC2310
 main() {
   if (( $# != 1 )); then
-    printf 'Usage: %s <artifact-directory>\n' "$__my_name" >&2
+    printf 'Usage: %s <artifact-directory>\n' "${__my_name}" >&2
     exit 2
   fi
   : "${GH_REPO:?}" "${GITHUB_SHA:?}"
@@ -171,7 +181,7 @@ main() {
   local releases release status=0
   releases=$(jq -c '.[]' <<< "${RELEASES:?}")
   remove_interrupted_drafts || status=1
-  [[ -n "$releases" ]] || return "$status"
+  [[ -n "${releases}" ]] || return "${status}"
 
   cd -- "$1"
   work_dir=$(mktemp -d)
@@ -179,17 +189,17 @@ main() {
   trap 'exit 130' INT
   trap 'exit 143' TERM
   while IFS= read -r release; do
-    if ! publish_release "$release"; then
-      printf 'Failed to publish release %s.\n' "$release" >&2
+    if ! publish_release "${release}"; then
+      printf 'Failed to publish release %s.\n' "${release}" >&2
       if ! remove_pending_draft; then
-        printf 'Could not clean up draft %s. Cleanup will retry on the next release run.\n' "$pending_tag" >&2
+        printf 'Could not clean up draft %s. Cleanup will retry on the next release run.\n' "${pending_tag}" >&2
         pending_id=''
         pending_tag=''
       fi
       status=1
     fi
-  done <<< "$releases"
-  return "$status"
+  done <<< "${releases}"
+  return "${status}"
 }
 
 main "$@"

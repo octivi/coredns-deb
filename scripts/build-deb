@@ -82,7 +82,7 @@ parse_args() {
       o) output_dir="${OPTARG}" ;;
       h) usage; exit 0 ;;
       :) die 2 "Option -${OPTARG} requires an argument." ;;
-      \?) die 2 "Unknown option: -${OPTARG}" ;;
+      *) die 2 "Unknown option: -${OPTARG}" ;;
     esac
   done
   shift $((OPTIND - 1))
@@ -103,7 +103,7 @@ prepare_executable() {
   local tag="$1" arch="$2"
   local archive="coredns_${tag#v}_linux_${arch}.tgz"
   local url="${upstream_repo}/releases/download/${tag}/${archive}"
-  local checksum filename elf_machine
+  local checksum filename elf_machine archive_contents executable_type executable_checksum
 
   download "${url}.sha256" "${archive}.sha256"
   IFS=' ' read -r checksum filename < "${archive}.sha256"
@@ -112,22 +112,27 @@ prepare_executable() {
   download "${url}" "${archive}"
   printf '%s  %s\n' "${checksum}" "${archive}" | sha256sum --check --strict >&2
 
-  [[ "$(tar -tzf "${archive}")" == coredns ]] || die 1 "Unexpected contents in ${archive}."
+  archive_contents="$(tar -tzf "${archive}")"
+  [[ "${archive_contents}" == coredns ]] || die 1 "Unexpected contents in ${archive}."
   mkdir -p pkg/{usr/bin,usr/share/doc/coredns}
   tar -xOzf "${archive}" coredns > pkg/usr/bin/coredns
   chmod 0755 pkg/usr/bin/coredns
   case "${arch}" in
     amd64) elf_machine='x86-64' ;;
     arm64) elf_machine='ARM aarch64' ;;
+    *) die 2 "Unsupported architecture: ${arch}" ;;
   esac
-  [[ "$(LC_ALL=C file -b pkg/usr/bin/coredns)" == "ELF 64-bit LSB "*", ${elf_machine},"* ]] \
+  executable_type="$(LC_ALL=C file -b pkg/usr/bin/coredns)"
+  [[ "${executable_type}" == "ELF 64-bit LSB "*", ${elf_machine},"* ]] \
     || die 1 "Upstream executable does not match ${arch}."
 
+  executable_checksum="$(sha256sum pkg/usr/bin/coredns)"
+  executable_checksum="${executable_checksum%% *}"
   cat > pkg/usr/share/doc/coredns/upstream.txt <<EOF
 Release: ${upstream_repo}/releases/tag/${tag}
 Archive: ${url}
 Archive SHA256: ${checksum}
-Executable SHA256: $(sha256sum pkg/usr/bin/coredns | cut -d ' ' -f 1)
+Executable SHA256: ${executable_checksum}
 EOF
 }
 
