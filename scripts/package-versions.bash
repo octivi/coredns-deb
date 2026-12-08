@@ -2,8 +2,8 @@
 # SPDX-FileContributor: Marcin Engelmann <mengelmann@octivi.com>
 # SPDX-License-Identifier: MIT
 #
-# This file is part of the configuration created by Octivi's DevOps team.
-# Details at https://octivi.com/devops
+# Part of the coredns-deb project https://github.com/octivi/coredns-deb
+# Maintained by Octivi's DevOps team https://octivi.com/devops
 
 # shellcheck shell=bash
 # shellcheck disable=SC2034 # Callers use the suffix and version patterns.
