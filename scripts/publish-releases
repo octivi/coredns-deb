@@ -149,8 +149,12 @@ publish_release() {
   done <<< "${published_tags}"
 
   local packages=("coredns_${version}_amd64.deb" "coredns_${version}_arm64.deb")
-  local manifest="${work_dir}/SHA256SUMS"
-  sha256sum "${packages[@]}" > "${manifest}" || return
+  local package
+  local checksums=()
+  for package in "${packages[@]}"; do
+    sha256sum "${package}" > "${work_dir}/${package}.sha256sum" || return
+    checksums+=("${work_dir}/${package}.sha256sum")
+  done
 
   local upstream_url="https://github.com/coredns/coredns/releases/tag/${upstream_tag}" notes
   draft_marker="${draft_marker_prefix}${tag} ${work_dir##*/} -->"
@@ -159,7 +163,7 @@ publish_release() {
   pending_id=$(gh api --method POST "repos/${GH_REPO:?}/releases" --field draft=true \
     --raw-field "tag_name=${tag}" --raw-field "target_commitish=${GITHUB_SHA:?}" \
     --raw-field "name=CoreDNS ${version}" --raw-field "body=${notes}" | jq -er '.id') || return
-  gh release upload "${tag}" "${packages[@]}" "${manifest}" &
+  gh release upload "${tag}" "${packages[@]}" "${checksums[@]}" &
   upload_pid=$!
   wait "${upload_pid}" || upload_status=$?
   upload_pid=''

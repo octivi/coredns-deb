@@ -17,11 +17,12 @@ later marked as an ITP. [Debian bug #880676](https://bugs.debian.org/880676)
 
 ## Install
 
-Download the package and `SHA256SUMS`. Choose the architecture reported by
+Download the package and its matching `.deb.sha256sum` file into the same directory.
+Choose the architecture reported by
 `dpkg --print-architecture`. [GitHub Releases](https://github.com/octivi/coredns-deb/releases)
 
 ```sh
-sha256sum --check --ignore-missing SHA256SUMS
+sha256sum --check coredns_1.15.0-0octivi1_amd64.deb.sha256sum
 sudo apt install ./coredns_1.15.0-0octivi1_amd64.deb
 ```
 
@@ -81,7 +82,8 @@ executable. The downloaded sources serve only to collect license information.
 The packaging workflow checks the upstream GitHub Releases API hourly for stable releases published
 from `v1.15.0` onward. Its manual trigger accepts an explicit upstream tag and packaging revision
 for a backfill or a packaging fix. Publishing runs from the default branch. The workflow tests both
-architectures on Debian 13 and Ubuntu 26.04, then uploads both packages and `SHA256SUMS` to a draft
+architectures on Debian 13 and Ubuntu 26.04, then uploads both packages and a separate
+`.deb.sha256sum` file for each package to a draft
 before publishing it. A failed publication deletes its draft and partial uploads. If the run is
 interrupted before cleanup, the next release run removes the abandoned draft. Pull requests run the
 package tests without publishing. [GitHub Actions workflow](.github/workflows/packages.yml)
