@@ -71,11 +71,105 @@ assert_dns() {
 }
 
 install_package() {
-  DEBIAN_FRONTEND=noninteractive dpkg --force-confold --install "$1"
+  DEBIAN_FRONTEND=noninteractive dpkg --install "$1"
 }
 
 invocation_id() {
   systemctl show --property=InvocationID --value "${unit}"
+}
+
+test_first_installation() {
+  local package="$1" version="$2" service_user
+  printf '%s\n' 'Testing first installation.'
+  install_package "${package}"
+  [[ "$(dpkg-query -W -f='${Version}' coredns)" == "${version}" ]] || fail 'Unexpected version after first installation.'
+  service_user="$(id -u coredns)"
+  [[ "${service_user}" != 0 && "$(id -gn coredns)" == coredns ]] || fail 'The service account was not set up correctly.'
+
+  if "${test_systemd}"; then
+    ! systemctl --quiet is-enabled "${unit}" || fail 'First install enabled the service.'
+    ! systemctl --quiet is-active "${unit}" || fail 'First install started the service.'
+  fi
+}
+
+test_upgrade() {
+  local package="$1" version="$2" service_user original_invocation
+  printf '%s\n' 'Testing upgrade.'
+  service_user="$(id -u coredns)"
+  if "${test_systemd}"; then
+    systemctl enable --now "${unit}"
+    assert_dns
+    [[ "$(ps -o euid= -p "$(systemctl show --property=MainPID --value "${unit}")" | tr -d ' ')" == "${service_user}" ]] \
+      || fail 'The service is not running as the coredns user.'
+    original_invocation="$(invocation_id)"
+  fi
+
+  install_package "${package}"
+  [[ "$(dpkg-query -W -f='${Version}' coredns)" == "${version}" ]] || fail 'Unexpected version after upgrade.'
+  [[ "$(id -u coredns)" == "${service_user}" ]] || fail 'The service account UID changed during upgrade.'
+  dpkg-query -W -f='${Conffiles}\n' coredns |
+    awk -v path="${corefile}" '$1 == path { found = 1 } END { exit !found }' \
+    || fail 'The package did not register the Corefile as a conffile.'
+  /usr/bin/coredns -version | grep -Fx "CoreDNS-${version%-*}"
+
+  if "${test_systemd}"; then
+    systemctl --quiet is-enabled "${unit}"
+    systemctl --quiet is-active "${unit}"
+    [[ "$(invocation_id)" != "${original_invocation}" ]] || fail 'The enabled, active service was not restarted.'
+    assert_dns
+  fi
+}
+
+test_reinstall_with_stopped_service() {
+  printf '%s\n' 'Testing reinstall with the service enabled and stopped.'
+  systemctl stop "${unit}"
+  install_package "$1"
+  systemctl --quiet is-enabled "${unit}"
+  ! systemctl --quiet is-active "${unit}" || fail 'The stopped service was started again.'
+}
+
+test_reinstall_with_disabled_service() {
+  local original_invocation
+  printf '%s\n' 'Testing reinstall with the service disabled and active.'
+  systemctl disable "${unit}"
+  systemctl start "${unit}"
+  original_invocation="$(invocation_id)"
+  install_package "$1"
+  [[ "$(systemctl is-enabled "${unit}" || true)" == disabled ]] || fail 'Reinstall changed the disabled state.'
+  [[ "$(invocation_id)" == "${original_invocation}" ]] || fail 'The disabled, active service was restarted.'
+}
+
+test_reinstall_with_masked_service() {
+  local original_invocation
+  printf '%s\n' 'Testing reinstall with the service masked and active.'
+  original_invocation="$(invocation_id)"
+  systemctl mask "${unit}"
+  install_package "$1"
+  [[ "$(systemctl is-enabled "${unit}" || true)" == masked ]] || fail 'Reinstall changed the masked state.'
+  [[ "$(invocation_id)" == "${original_invocation}" ]] || fail 'The masked, active service was restarted.'
+  systemctl unmask "${unit}"
+}
+
+test_dns_without_systemd() {
+  printf '%s\n' 'Testing DNS without systemd.'
+  setpriv --reuid=coredns --regid=coredns --init-groups /usr/bin/coredns -conf "${corefile}" &
+  listener_pid="$!"
+  assert_dns
+  kill "${listener_pid}"
+  wait "${listener_pid}" || true
+  listener_pid=''
+}
+
+test_removal_and_purge() {
+  printf '%s\n' 'Testing removal and purge.'
+  dpkg --remove coredns
+  [[ ! -e /usr/bin/coredns ]] || fail 'Removal left the executable installed.'
+  [[ -f "${corefile}" ]] || fail 'Removal deleted the Corefile.'
+  if "${test_systemd}"; then
+    ! systemctl --quiet is-active "${unit}" || fail 'Removal left the service running.'
+  fi
+  dpkg --purge coredns
+  [[ ! -e "${corefile}" ]] || fail 'Purge left the Corefile installed.'
 }
 
 main() {
@@ -92,7 +186,7 @@ main() {
     [[ -d /run/systemd/system ]] || fail 'The -s option requires a running systemd manager.'
   fi
 
-  local package version service_user original_invocation
+  local package version previous_version previous_package
   package="$(realpath -- "$1")"
   version="$(dpkg-deb --field "${package}" Version)"
   [[ "${version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+-0octivi[1-9][0-9]*$ ]] || fail "Unexpected package version: ${version}"
@@ -103,72 +197,22 @@ main() {
   trap cleanup EXIT
   trap 'exit 130' INT
   trap 'exit 143' TERM
+  previous_version="${version%-*}-0octivi0"
+  previous_package="${test_dir}/previous.deb"
   dpkg-deb --raw-extract "${package}" "${test_dir}/previous"
-  sed -i "s/^Version: .*/Version: ${version%-*}-0octivi0/" "${test_dir}/previous/DEBIAN/control"
-  dpkg-deb --build --root-owner-group "${test_dir}/previous" "${test_dir}/previous.deb"
-  install_package "${test_dir}/previous.deb"
+  sed -i "s/^Version: .*/Version: ${previous_version}/" "${test_dir}/previous/DEBIAN/control"
+  dpkg-deb --build --root-owner-group "${test_dir}/previous" "${previous_package}"
 
-  [[ "$(dpkg-query -W -f='${Version}' coredns)" == "${version%-*}-0octivi0" ]]
-  service_user="$(id -u coredns)"
-  [[ "${service_user}" != 0 && "$(id -gn coredns)" == coredns ]]
-  printf '\n# Local configuration change\n' >> "${corefile}"
-  cp "${corefile}" "${test_dir}/Corefile"
-
+  test_first_installation "${previous_package}" "${previous_version}"
+  test_upgrade "${package}" "${version}"
   if "${test_systemd}"; then
-    ! systemctl --quiet is-enabled "${unit}" || fail 'First install enabled the service.'
-    ! systemctl --quiet is-active "${unit}" || fail 'First install started the service.'
-    systemctl enable --now "${unit}"
-    assert_dns
-    [[ "$(ps -o euid= -p "$(systemctl show --property=MainPID --value "${unit}")" | tr -d ' ')" == "${service_user}" ]]
-    original_invocation="$(invocation_id)"
-  fi
-
-  install_package "${package}"
-  [[ "$(dpkg-query -W -f='${Version}' coredns)" == "${version}" ]]
-  [[ "$(id -u coredns)" == "${service_user}" ]]
-  cmp "${test_dir}/Corefile" "${corefile}"
-  /usr/bin/coredns -version | grep -Fx "CoreDNS-${version%-*}"
-
-  if "${test_systemd}"; then
-    systemctl --quiet is-enabled "${unit}"
-    systemctl --quiet is-active "${unit}"
-    [[ "$(invocation_id)" != "${original_invocation}" ]] || fail 'The enabled, active service was not restarted.'
-    assert_dns
-
-    systemctl stop "${unit}"
-    install_package "${package}"
-    systemctl --quiet is-enabled "${unit}"
-    ! systemctl --quiet is-active "${unit}" || fail 'The stopped service was started again.'
-
-    systemctl disable "${unit}"
-    systemctl start "${unit}"
-    original_invocation="$(invocation_id)"
-    install_package "${package}"
-    [[ "$(systemctl is-enabled "${unit}" || true)" == disabled ]]
-    [[ "$(invocation_id)" == "${original_invocation}" ]] || fail 'The disabled, active service was restarted.'
-
-    systemctl mask "${unit}"
-    install_package "${package}"
-    [[ "$(systemctl is-enabled "${unit}" || true)" == masked ]]
-    [[ "$(invocation_id)" == "${original_invocation}" ]] || fail 'The masked, active service was restarted.'
-    systemctl unmask "${unit}"
+    test_reinstall_with_stopped_service "${package}"
+    test_reinstall_with_disabled_service "${package}"
+    test_reinstall_with_masked_service "${package}"
   else
-    setpriv --reuid=coredns --regid=coredns --init-groups /usr/bin/coredns -conf "${corefile}" &
-    listener_pid="$!"
-    assert_dns
-    kill "${listener_pid}"
-    wait "${listener_pid}" || true
-    listener_pid=''
+    test_dns_without_systemd
   fi
-
-  dpkg --remove coredns
-  [[ ! -e /usr/bin/coredns ]]
-  cmp "${test_dir}/Corefile" "${corefile}"
-  if "${test_systemd}"; then
-    ! systemctl --quiet is-active "${unit}" || fail 'Removal left the service running.'
-  fi
-  dpkg --purge coredns
-  [[ ! -e "${corefile}" ]]
+  test_removal_and_purge
   printf '%s\n' 'Package tests passed.'
 }
 

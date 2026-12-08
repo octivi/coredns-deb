@@ -90,24 +90,11 @@ download() {
     --retry 3 --connect-timeout 15 --max-time 180 --output "$2" "$1"
 }
 
-main() {
-  parse_args "$@"
-
-  local upstream_version="${tag#v}"
-  local package_version="${upstream_version}-0octivi${revision}"
-  local archive="coredns_${upstream_version}_linux_${arch}.tgz"
+prepare_executable() {
+  local tag="$1" arch="$2"
+  local archive="coredns_${tag#v}_linux_${arch}.tgz"
   local url="${upstream_repo}/releases/download/${tag}/${archive}"
-  local file_name="coredns_${package_version}_${arch}.deb"
-  local checksum filename elf_machine installed_size changelog_date
-  umask 022
-  mkdir -p -- "${output_dir}"
-  output_dir="$(cd -- "${output_dir}" && pwd -P)"
-
-  build_dir="$(mktemp -d -- "${output_dir}/.coredns-build.XXXXXXXX")"
-  trap 'rm -rf -- "${build_dir}"' EXIT
-  trap 'exit 130' INT
-  trap 'exit 143' TERM
-  cd -- "${build_dir}"
+  local checksum filename elf_machine
 
   download "${url}.sha256" "${archive}.sha256"
   IFS=' ' read -r checksum filename < "${archive}.sha256"
@@ -117,7 +104,7 @@ main() {
   printf '%s  %s\n' "${checksum}" "${archive}" | sha256sum --check --strict >&2
 
   [[ "$(tar -tzf "${archive}")" == coredns ]] || die 1 "Unexpected contents in ${archive}."
-  mkdir -p pkg/{DEBIAN,etc/coredns,usr/bin,usr/lib/systemd/system,usr/share/doc/coredns}
+  mkdir -p pkg/{usr/bin,usr/share/doc/coredns}
   tar -xOzf "${archive}" coredns > pkg/usr/bin/coredns
   chmod 0755 pkg/usr/bin/coredns
   case "${arch}" in
@@ -127,6 +114,19 @@ main() {
   [[ "$(LC_ALL=C file -b pkg/usr/bin/coredns)" == "ELF 64-bit LSB "*", ${elf_machine},"* ]] \
     || die 1 "Upstream executable does not match ${arch}."
 
+  cat > pkg/usr/share/doc/coredns/upstream.txt <<EOF
+Release: ${upstream_repo}/releases/tag/${tag}
+Archive: ${url}
+Archive SHA256: ${checksum}
+Executable SHA256: $(sha256sum pkg/usr/bin/coredns | cut -d ' ' -f 1)
+EOF
+}
+
+prepare_package() {
+  local tag="$1" package_version="$2" arch="$3"
+  local installed_size changelog_date
+
+  mkdir -p pkg/{DEBIAN,etc/coredns,usr/lib/systemd/system}
   install -m 0644 "${packaging_dir}/Corefile" pkg/etc/coredns/Corefile
   install -m 0644 "${packaging_dir}/coredns.service" pkg/usr/lib/systemd/system/coredns.service
   install -m 0755 "${packaging_dir}/"{postinst,prerm,postrm} pkg/DEBIAN/
@@ -144,13 +144,6 @@ EOF
     printf '\n'
     python3 "${__my_dir}/collect-licenses.py" "${tag}" pkg/usr/bin/coredns
   } > pkg/usr/share/doc/coredns/copyright
-  cat > pkg/usr/share/doc/coredns/upstream.txt <<EOF
-Release: ${upstream_repo}/releases/tag/${tag}
-Archive: ${url}
-Archive SHA256: ${checksum}
-Executable SHA256: $(sha256sum pkg/usr/bin/coredns | cut -d ' ' -f 1)
-EOF
-
   if [[ -n "${SOURCE_DATE_EPOCH:-}" ]]; then
     changelog_date="$(date -Ru -d "@${SOURCE_DATE_EPOCH}")"
   else
@@ -180,11 +173,34 @@ Description: CoreDNS DNS server with systemd integration
  CoreDNS is a DNS server that chains plugins for service discovery and DNS
  serving. This package redistributes the upstream executable.
 EOF
+}
 
+build_package() {
+  local file_name="$1" output_dir="$2"
   dpkg-deb --build --root-owner-group pkg "${file_name}" >&2
   dpkg-deb --fsys-tarfile "${file_name}" | tar -xOf - ./usr/bin/coredns | cmp pkg/usr/bin/coredns -
   mv -fT -- "${file_name}" "${output_dir}/${file_name}"
   printf '%s\n' "${output_dir}/${file_name}"
+}
+
+main() {
+  parse_args "$@"
+
+  local package_version="${tag#v}-0octivi${revision}"
+  local file_name="coredns_${package_version}_${arch}.deb"
+  umask 022
+  mkdir -p -- "${output_dir}"
+  output_dir="$(cd -- "${output_dir}" && pwd -P)"
+
+  build_dir="$(mktemp -d -- "${output_dir}/.coredns-build.XXXXXXXX")"
+  trap 'rm -rf -- "${build_dir}"' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  cd -- "${build_dir}"
+
+  prepare_executable "${tag}" "${arch}"
+  prepare_package "${tag}" "${package_version}" "${arch}"
+  build_package "${file_name}" "${output_dir}"
 }
 
 main "$@"
