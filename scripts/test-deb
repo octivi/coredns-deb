@@ -1,0 +1,175 @@
+#!/usr/bin/env bash
+
+# SPDX-FileCopyrightText: 2026  IMAGIN sp. z o.o.
+# SPDX-FileContributor: Marcin Engelmann <mengelmann@octivi.com>
+# SPDX-License-Identifier: MIT
+#
+# This file is part of the configuration created by Octivi's DevOps team.
+# Details at https://octivi.com/devops
+
+# Octivi Bash Boilerplate copyright (c) 2016-2026 IMAGIN sp. z o.o.
+
+# >>> OBB:BEGIN variant=header source=local version=local
+################################################################################
+# Octivi Bash Boilerplate (OBB) Header
+# Part of Octivi Bash Boilerplate https://github.com/octivi/bash-boilerplate
+################################################################################
+# Unofficial Bash "Strict Mode"
+# http://redsymbol.net/articles/unofficial-bash-strict-mode/
+set -o errexit -o nounset -o pipefail
+# Define common constants regardless if they are used in the script
+__my_name="$(basename "${BASH_SOURCE[0]}")"
+readonly __my_name
+__my_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+readonly __my_dir
+__my_path="${__my_dir}/${__my_name}"
+# shellcheck disable=SC2034
+readonly __my_path
+__my_args="$*"
+# shellcheck disable=SC2034
+readonly __my_args
+# Set IFS to just newline and tab
+IFS=$'\n\t'
+################################################################################
+# <<< OBB:END
+
+test_systemd=false
+test_dir=''
+listener_pid=''
+readonly unit=coredns.service
+readonly corefile=/etc/coredns/Corefile
+
+fail() {
+  printf '%s: %s\n' "${__my_name}" "$*" >&2
+  exit 1
+}
+
+cleanup() {
+  if [[ -n "${listener_pid}" ]]; then
+    kill "${listener_pid}" 2>/dev/null || true
+    wait "${listener_pid}" 2>/dev/null || true
+    listener_pid=''
+  fi
+  if [[ -n "${test_dir}" ]]; then
+    rm -rf -- "${test_dir}"
+  fi
+}
+
+assert_dns() {
+  local attempt
+  for (( attempt = 0; attempt < 30; attempt++ )); do
+    if [[ "$(dig @127.0.0.1 -p 1053 localhost. A +short +tries=1 +time=1)" == 127.0.0.1 &&
+          "$(dig @127.0.0.1 -p 1053 localhost. A +tcp +short +tries=1 +time=1)" == 127.0.0.1 ]]; then
+      return
+    fi
+    sleep 1
+  done
+  if "${test_systemd}"; then
+    journalctl --unit "${unit}" --lines 50 --no-pager
+  fi
+  fail 'The packaged Corefile did not answer over UDP and TCP.'
+}
+
+install_package() {
+  DEBIAN_FRONTEND=noninteractive dpkg --force-confold --install "$1"
+}
+
+invocation_id() {
+  systemctl show --property=InvocationID --value "${unit}"
+}
+
+main() {
+  if [[ "${1:-}" == -s ]]; then
+    test_systemd=true
+    shift
+  fi
+  [[ $# == 1 ]] || fail "Usage on a disposable test system: ${__my_name} [-s] <package.deb>"
+  (( EUID == 0 )) || fail 'Package installation requires root.'
+  if dpkg-query -W coredns >/dev/null 2>&1 || [[ -e "${corefile}" ]] || getent passwd coredns >/dev/null; then
+    fail 'The test requires a clean system without CoreDNS.'
+  fi
+  if "${test_systemd}"; then
+    [[ -d /run/systemd/system ]] || fail 'The -s option requires a running systemd manager.'
+  fi
+
+  local package version service_user original_invocation
+  package="$(realpath -- "$1")"
+  version="$(dpkg-deb --field "${package}" Version)"
+  [[ "${version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+-0octivi[1-9][0-9]*$ ]] || fail "Unexpected package version: ${version}"
+  [[ "$(dpkg-deb --field "${package}" Architecture)" == "$(dpkg --print-architecture)" ]] \
+    || fail 'The package must match the test-system architecture.'
+
+  test_dir="$(mktemp -d)"
+  trap cleanup EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  dpkg-deb --raw-extract "${package}" "${test_dir}/previous"
+  sed -i "s/^Version: .*/Version: ${version%-*}-0octivi0/" "${test_dir}/previous/DEBIAN/control"
+  dpkg-deb --build --root-owner-group "${test_dir}/previous" "${test_dir}/previous.deb"
+  install_package "${test_dir}/previous.deb"
+
+  [[ "$(dpkg-query -W -f='${Version}' coredns)" == "${version%-*}-0octivi0" ]]
+  service_user="$(id -u coredns)"
+  [[ "${service_user}" != 0 && "$(id -gn coredns)" == coredns ]]
+  printf '\n# Local configuration change\n' >> "${corefile}"
+  cp "${corefile}" "${test_dir}/Corefile"
+
+  if "${test_systemd}"; then
+    ! systemctl --quiet is-enabled "${unit}" || fail 'First install enabled the service.'
+    ! systemctl --quiet is-active "${unit}" || fail 'First install started the service.'
+    systemctl enable --now "${unit}"
+    assert_dns
+    [[ "$(ps -o euid= -p "$(systemctl show --property=MainPID --value "${unit}")" | tr -d ' ')" == "${service_user}" ]]
+    original_invocation="$(invocation_id)"
+  fi
+
+  install_package "${package}"
+  [[ "$(dpkg-query -W -f='${Version}' coredns)" == "${version}" ]]
+  [[ "$(id -u coredns)" == "${service_user}" ]]
+  cmp "${test_dir}/Corefile" "${corefile}"
+  /usr/bin/coredns -version | grep -Fx "CoreDNS-${version%-*}"
+
+  if "${test_systemd}"; then
+    systemctl --quiet is-enabled "${unit}"
+    systemctl --quiet is-active "${unit}"
+    [[ "$(invocation_id)" != "${original_invocation}" ]] || fail 'The enabled, active service was not restarted.'
+    assert_dns
+
+    systemctl stop "${unit}"
+    install_package "${package}"
+    systemctl --quiet is-enabled "${unit}"
+    ! systemctl --quiet is-active "${unit}" || fail 'The stopped service was started again.'
+
+    systemctl disable "${unit}"
+    systemctl start "${unit}"
+    original_invocation="$(invocation_id)"
+    install_package "${package}"
+    [[ "$(systemctl is-enabled "${unit}" || true)" == disabled ]]
+    [[ "$(invocation_id)" == "${original_invocation}" ]] || fail 'The disabled, active service was restarted.'
+
+    systemctl mask "${unit}"
+    install_package "${package}"
+    [[ "$(systemctl is-enabled "${unit}" || true)" == masked ]]
+    [[ "$(invocation_id)" == "${original_invocation}" ]] || fail 'The masked, active service was restarted.'
+    systemctl unmask "${unit}"
+  else
+    setpriv --reuid=coredns --regid=coredns --init-groups /usr/bin/coredns -conf "${corefile}" &
+    listener_pid="$!"
+    assert_dns
+    kill "${listener_pid}"
+    wait "${listener_pid}" || true
+    listener_pid=''
+  fi
+
+  dpkg --remove coredns
+  [[ ! -e /usr/bin/coredns ]]
+  cmp "${test_dir}/Corefile" "${corefile}"
+  if "${test_systemd}"; then
+    ! systemctl --quiet is-active "${unit}" || fail 'Removal left the service running.'
+  fi
+  dpkg --purge coredns
+  [[ ! -e "${corefile}" ]]
+  printf '%s\n' 'Package tests passed.'
+}
+
+main "$@"

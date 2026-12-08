@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+
+# SPDX-FileCopyrightText: 2026  IMAGIN sp. z o.o.
+# SPDX-FileContributor: Marcin Engelmann <mengelmann@octivi.com>
+# SPDX-License-Identifier: MIT
+#
+# This file is part of the configuration created by Octivi's DevOps team.
+# Details at https://octivi.com/devops
+
+# Octivi Bash Boilerplate copyright (c) 2016-2026 IMAGIN sp. z o.o.
+
+# >>> OBB:BEGIN variant=header source=local version=local
+################################################################################
+# Octivi Bash Boilerplate (OBB) Header
+# Part of Octivi Bash Boilerplate https://github.com/octivi/bash-boilerplate
+################################################################################
+# Unofficial Bash "Strict Mode"
+# http://redsymbol.net/articles/unofficial-bash-strict-mode/
+set -o errexit -o nounset -o pipefail
+# Define common constants regardless if they are used in the script
+__my_name="$(basename "${BASH_SOURCE[0]}")"
+readonly __my_name
+__my_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+readonly __my_dir
+__my_path="${__my_dir}/${__my_name}"
+# shellcheck disable=SC2034
+readonly __my_path
+__my_args="$*"
+# shellcheck disable=SC2034
+readonly __my_args
+# Set IFS to just newline and tab
+IFS=$'\n\t'
+################################################################################
+# <<< OBB:END
+
+main() {
+  local event="${GITHUB_EVENT_NAME:?}"
+  local requested_tag="${REQUESTED_TAG:-}"
+  local revision="${REVISION:-1}"
+  local upstream=repos/coredns/coredns/releases
+  local stable_tag='^v[0-9]+\.[0-9]+\.[0-9]+$'
+  local first_upstream_tag=v1.15.0
+  local candidates releases published
+
+  if [[ ! "$revision" =~ ^[1-9][0-9]*$ ]]; then
+    echo 'The packaging revision must be a positive integer.' >&2
+    exit 1
+  fi
+
+  if [[ "$event" == pull_request ]]; then
+    candidates=$(gh api "$upstream/latest" | jq -c '[.]')
+  elif [[ -n "$requested_tag" ]]; then
+    if [[ ! "$requested_tag" =~ $stable_tag ]]; then
+      echo 'Specify a stable upstream tag in the form vX.Y.Z.' >&2
+      exit 1
+    fi
+    candidates=$(gh api "$upstream/tags/$requested_tag" | jq -c '[.]')
+  else
+    if [[ "$revision" != 1 ]]; then
+      echo 'A packaging revision other than 1 requires an upstream tag.' >&2
+      exit 1
+    fi
+    candidates=$(gh api --paginate --slurp "$upstream?per_page=100" |
+      jq -c --arg first "$first_upstream_tag" '
+        [.[][]] as $releases
+        | (first($releases[] | select(.tag_name == $first) | .published_at)
+            // error("First managed CoreDNS release is unavailable")) as $start
+        | [$releases[] | select(.published_at >= $start)]
+        | sort_by(.published_at)
+      ')
+  fi
+
+  releases=$(jq -c --arg tag_pattern "$stable_tag" --arg revision "$revision" '
+    [
+      .[]
+      | select(.draft == false and .prerelease == false and (.tag_name | test($tag_pattern)))
+      | {
+          upstream_tag: .tag_name,
+          date: .published_at,
+          revision: $revision,
+          release_tag: (.tag_name + "-0octivi" + $revision),
+          version: ((.tag_name | ltrimstr("v")) + "-0octivi" + $revision)
+        }
+    ]
+  ' <<< "$candidates")
+  if [[ "$releases" == '[]' && ( "$event" == pull_request || -n "$requested_tag" ) ]]; then
+    echo 'No matching stable CoreDNS release was found.' >&2
+    exit 1
+  fi
+
+  if [[ "$event" != pull_request ]]; then
+    published=$(gh api --paginate --slurp "repos/${GITHUB_REPOSITORY:?}/releases?per_page=100" |
+      jq -c '[.[][] | select(.draft == false) | .tag_name]')
+    releases=$(jq -c --argjson published "$published" --arg requested "$requested_tag" '
+      map(. as $candidate | select(
+        if $requested == "" then
+          all($published[]; startswith($candidate.upstream_tag + "-0octivi") | not)
+        else
+          $published | index($candidate.release_tag) | not
+        end
+      ))
+    ' <<< "$releases")
+  fi
+
+  printf 'releases=%s\n' "$releases"
+}
+
+main

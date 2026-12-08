@@ -1,0 +1,16 @@
+---
+# SPDX-FileCopyrightText: 2026  IMAGIN sp. z o.o.
+# SPDX-FileContributor: Marcin Engelmann <mengelmann@octivi.com>
+# SPDX-License-Identifier: MIT
+#
+# This file is part of the configuration created by Octivi's DevOps team.
+# Details at https://octivi.com/devops
+# https://prettier.io/docs/configuration
+printWidth: 120
+tabWidth: 2
+useTabs: false
+overrides:
+  - files: '*.md'
+    options:
+      printWidth: 100
+      proseWrap: always

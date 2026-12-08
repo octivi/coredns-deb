@@ -1,0 +1,28 @@
+#!/bin/sh
+
+# SPDX-FileCopyrightText: 2026  IMAGIN sp. z o.o.
+# SPDX-FileContributor: Marcin Engelmann <mengelmann@octivi.com>
+# SPDX-License-Identifier: Apache-2.0
+#
+# This file is part of the configuration created by Octivi's DevOps team.
+# Details at https://octivi.com/devops
+
+set -eu
+
+if [ "$1" = configure ]; then
+    adduser --quiet --logmsglevel=warn --system --group --home /var/lib/coredns --no-create-home \
+        --shell /usr/sbin/nologin coredns
+    deb-systemd-helper update-state coredns.service
+
+    if [ -d /run/systemd/system ]; then
+        systemctl --system daemon-reload
+        # try-restart also covers a stop requested after the state checks below.
+        if [ -n "${2:-}" ] && systemctl --system --quiet is-active coredns.service; then
+            case "$(systemctl --system is-enabled coredns.service 2>/dev/null || true)" in
+                enabled|enabled-runtime)
+                    deb-systemd-invoke try-restart coredns.service
+                    ;;
+            esac
+        fi
+    fi
+fi

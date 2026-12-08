@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+
+# SPDX-FileCopyrightText: 2026  IMAGIN sp. z o.o.
+# SPDX-FileContributor: Marcin Engelmann <mengelmann@octivi.com>
+# SPDX-License-Identifier: MIT
+#
+# This file is part of the configuration created by Octivi's DevOps team.
+# Details at https://octivi.com/devops
+
+# Octivi Bash Boilerplate copyright (c) 2016-2026 IMAGIN sp. z o.o.
+
+# >>> OBB:BEGIN variant=header source=local version=local
+################################################################################
+# Octivi Bash Boilerplate (OBB) Header
+# Part of Octivi Bash Boilerplate https://github.com/octivi/bash-boilerplate
+################################################################################
+# Unofficial Bash "Strict Mode"
+# http://redsymbol.net/articles/unofficial-bash-strict-mode/
+set -o errexit -o nounset -o pipefail
+# Define common constants regardless if they are used in the script
+__my_name="$(basename "${BASH_SOURCE[0]}")"
+readonly __my_name
+__my_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+readonly __my_dir
+__my_path="${__my_dir}/${__my_name}"
+# shellcheck disable=SC2034
+readonly __my_path
+__my_args="$*"
+# shellcheck disable=SC2034
+readonly __my_args
+# Set IFS to just newline and tab
+IFS=$'\n\t'
+################################################################################
+# <<< OBB:END
+
+publish_release() {
+  local release="$1"
+  local tag upstream_tag version repository_releases existing published_versions published
+  local latest=true
+  tag=$(jq -er '.release_tag' <<< "$release")
+  upstream_tag=$(jq -er '.upstream_tag' <<< "$release")
+  version=$(jq -er '.version' <<< "$release")
+  repository_releases=$(gh api --paginate --slurp "repos/$GH_REPO/releases?per_page=100")
+  existing=$(jq -c --arg tag "$tag" 'first(.[][] | select(.tag_name == $tag)) // null' <<< "$repository_releases")
+  if [[ $(jq -r '.draft' <<< "$existing") == false ]]; then
+    printf '%s is already published.\n' "$tag"
+    return
+  fi
+
+  local packages=("coredns_${version}_amd64.deb" "coredns_${version}_arm64.deb")
+  sha256sum "${packages[@]}" > SHA256SUMS
+  if [[ "$existing" == null ]]; then
+    local upstream_url="https://github.com/coredns/coredns/releases/tag/$upstream_tag"
+    gh release create "$tag" --draft --target "$GITHUB_SHA" --title "CoreDNS $version" \
+      --notes "Debian 13 and Ubuntu 26.04 LTS packages for amd64 and arm64 using the original [CoreDNS $upstream_tag]($upstream_url) executables."
+  elif [[ $(jq -r '.target_commitish' <<< "$existing") != "$GITHUB_SHA" ]]; then
+    printf 'Draft %s belongs to a different packaging commit. Use a new revision.\n' "$tag" >&2
+    exit 1
+  fi
+  gh release upload "$tag" "${packages[@]}" SHA256SUMS --clobber
+
+  published_versions=$(jq -r '
+    .[][]
+    | select(.draft == false and .prerelease == false)
+    | .tag_name
+    | select(test("^v[0-9]+\\.[0-9]+\\.[0-9]+-0octivi[1-9][0-9]*$"))
+    | ltrimstr("v")
+  ' <<< "$repository_releases")
+  while IFS= read -r published; do
+    if [[ -n "$published" ]] && dpkg --compare-versions "$published" gt "$version"; then
+      latest=false
+      break
+    fi
+  done <<< "$published_versions"
+  gh release edit "$tag" --draft=false --latest="$latest"
+}
+
+main() {
+  if (( $# != 1 )); then
+    printf 'Usage: %s <artifact-directory>\n' "$__my_name" >&2
+    exit 2
+  fi
+  : "${GH_REPO:?}" "${GITHUB_SHA:?}"
+
+  local releases release
+  releases=$(jq -c '.[]' <<< "${RELEASES:?}")
+  [[ -n "$releases" ]] || return 0
+
+  cd -- "$1"
+  while IFS= read -r release; do
+    publish_release "$release"
+  done <<< "$releases"
+}
+
+main "$@"

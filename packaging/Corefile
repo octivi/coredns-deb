@@ -1,0 +1,16 @@
+# SPDX-FileCopyrightText: 2026  IMAGIN sp. z o.o.
+# SPDX-FileContributor: Marcin Engelmann <mengelmann@octivi.com>
+# SPDX-License-Identifier: Apache-2.0
+#
+# This file is part of the configuration created by Octivi's DevOps team.
+# Details at https://octivi.com/devops
+
+# Local test zone. Configure the listener and zones before serving other hosts.
+localhost:1053 {
+    bind 127.0.0.1
+    hosts /dev/null {
+        127.0.0.1 localhost
+        no_reverse
+    }
+    errors
+}
