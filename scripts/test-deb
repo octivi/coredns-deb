@@ -30,6 +30,9 @@ IFS=$'\n\t'
 ################################################################################
 # <<< OBB:END
 
+# Preserve errexit in command substitutions as well as the parent shell.
+shopt -s inherit_errexit
+
 # shellcheck source-path=SCRIPTDIR
 source "${__my_dir}/package-versions.bash"
 
