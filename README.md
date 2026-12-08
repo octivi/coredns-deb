@@ -9,6 +9,11 @@
 
 # CoreDNS packages for Debian and Ubuntu
 
+[![GitHub Releases](https://img.shields.io/github/v/release/octivi/coredns-deb?sort=semver)](https://github.com/octivi/coredns-deb/releases)
+[![License: MIT](https://img.shields.io/github/license/octivi/coredns-deb)](https://choosealicense.com/licenses/mit/)
+[![Conventional Commits](https://img.shields.io/badge/Conventional%20Commits-1.0.0-yellow.svg)](https://conventionalcommits.org/)
+[![Semantic Versioning](https://img.shields.io/badge/SemVer-2.0.0-blue)](https://semver.org/spec/v2.0.0.html)
+
 This independent package redistributes the **unmodified CoreDNS executable**
 with a system account, a systemd unit, and a starter configuration. Octivi
 packages the upstream executable without recompiling it. These packages are
